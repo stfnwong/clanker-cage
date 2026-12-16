@@ -22,3 +22,26 @@ def test_transcript_view_reads_agent_loop_events(tmp_path):
     assert view[1].tool_names() == ["list_files"]
     # header() must not choke on the empty-content tool-call turn
     assert "[tools: list_files]" in view.header(1)
+
+
+def test_plain_submit_path_appends_user_message(tmp_path, monkeypatch):
+    # Regression: the submit path called transcript.Message(...), which
+    # TranscriptView doesn't have, so submitting any prompt raised AttributeError.
+    from clanker.tui.app import _run_plain
+    from clanker.tui.buffer import TextBuffer
+    from clanker.tui.history import PromptHistory
+
+    s = Session.create(tmp_path, tmp_path)
+    view = TranscriptView(s)
+    inputs = iter(["hello"])
+
+    def fake_input(prompt=""):
+        try:
+            return next(inputs)
+        except StopIteration:
+            raise EOFError
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    _run_plain(TextBuffer(), PromptHistory(), view, s, run_agent=None)
+
+    assert [(m.role, m.content) for m in view] == [("user", "hello")]

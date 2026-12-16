@@ -39,7 +39,7 @@ from typing import Optional
 
 from .buffer import TextBuffer
 from .history import PromptHistory
-from .transcript import TranscriptView
+from .transcript import Message, TranscriptView
 
 # Optional backend callback.  ``run_tui`` supplies this; frontends/tests may
 # pass a different one.  Signature: run_agent(text: str) -> None
@@ -127,7 +127,7 @@ def _build_widgets(session, config, buffer: TextBuffer,
             if not text:
                 return
             self.history.add(text)
-            self.transcript.append(self.transcript.Message("user", text))
+            self.transcript.append(Message("user", text))
             self._populate_messages()
             self.buffer.clear()
             inp = self.query_one("#prompt-input", Input)
@@ -229,7 +229,7 @@ def _run_plain(buffer: TextBuffer, history: PromptHistory,
             if not text.strip():
                 continue
             history.add(text)
-            transcript.append(transcript.Message("user", text))
+            transcript.append(Message("user", text))
             if run_agent is not None:
                 run_agent(text)
                 transcript.load(session)  # bring the assistant turn into view
