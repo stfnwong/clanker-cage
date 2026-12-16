@@ -650,24 +650,25 @@ def main():
         run_json_mode(session_file, resumed_messages)
         return
 
+    # Positional args win; otherwise the host CLI (`clanker prompt <text>`)
+    # passes the prompt via CLANKER_INITIAL_PROMPT, since it launches
+    # agent-loop with no arguments.
+    prompt = " ".join(args.prompt) or os.environ.get("CLANKER_INITIAL_PROMPT", "")
+
     if args.pipe:
         context = sys.stdin.read()
-        prompt = " ".join(args.prompt)
         full_prompt = f"Context:\n{context}\n\n---\n\nInstruction: {prompt}"
         run_agent(full_prompt, session_file=session_file, initial_messages=resumed_messages)
         return
 
     if args.oneshot:
-        prompt = " ".join(args.prompt)
         run_agent(prompt + " (Provide a concise answer without using tools.)",
                   session_file=session_file, mode="oneshot",
                   initial_messages=resumed_messages)
         return
 
     # Default interactive mode
-    if args.prompt:
-        prompt = " ".join(args.prompt)
-    else:
+    if not prompt:
         prompt = input("clanker> ")
     run_agent(prompt, session_file=session_file, initial_messages=resumed_messages)
 
