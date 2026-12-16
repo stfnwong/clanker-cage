@@ -7,6 +7,13 @@ from typing import Any, Dict, Iterator, List, Optional
 from datetime import datetime, timezone
 
 
+# Transcript events use the schema written by the in-container agent-loop:
+#     {"ts": <iso8601>, "type": <event type>, ...type-specific fields}
+# These are the types that carry conversation content. The rest
+# (session_start, llm_call, session_end, ...) are bookkeeping.
+MESSAGE_TYPES = ("system", "user", "assistant", "tool")
+
+
 class Session:
     """
     A clanker session: a directory containing metadata and a JSONL transcript.
@@ -98,12 +105,12 @@ class Session:
         """
         Append an event to the transcript.
 
-        The event should include at least 'role' and 'content'.
-        Automatically adds a timestamp if not present.
+        The event should include at least 'type' (see MESSAGE_TYPES).
+        Adds a 'ts' timestamp if not present.
         """
         self.mkdir()
-        if "timestamp" not in event:
-            event["timestamp"] = datetime.now(timezone.utc).isoformat()
+        if "ts" not in event:
+            event["ts"] = datetime.now(timezone.utc).isoformat()
         with self.transcript_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(event, default=str) + "\n")
 
@@ -156,16 +163,20 @@ class Session:
         """Return a human-readable transcript (for 'clanker log')."""
         lines = []
         for event in self.read_events():
-            role = event.get("role", "unknown")
-            content = event.get("content", "")
-            timestamp = event.get("timestamp", "")
+            etype = event.get("type", "unknown")
+            if etype not in MESSAGE_TYPES:
+                continue
+            content = event.get("content") or ""
+            ts = event.get("ts", "")
+            label = etype.upper()
+            if etype == "tool" and event.get("name"):
+                label = f"TOOL {event['name']}"
             # Truncate very long lines for display
             if isinstance(content, str) and len(content) > 2000:
                 content = content[:2000] + "\n... [truncated]"
-            lines.append(f"[{timestamp}] {role.upper()}: {content}")
+            lines.append(f"[{ts}] {label}: {content}")
             # Handle tool calls if present
-            tool_calls = event.get("tool_calls", [])
-            for tc in tool_calls:
+            for tc in event.get("tool_calls") or []:
                 name = tc.get("function", {}).get("name", "unknown")
                 args = tc.get("function", {}).get("arguments", "")
                 lines.append(f"  [tool_call] {name}({args})")

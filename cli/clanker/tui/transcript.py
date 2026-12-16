@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from clanker.session import Session
+from clanker.session import MESSAGE_TYPES, Session
 
 
 @dataclass
@@ -47,13 +47,15 @@ class TranscriptView:
     def load(self, session: Session) -> None:
         self._messages = []
         for event in session.read_events():
+            if event.get("type") not in MESSAGE_TYPES:
+                continue
             tool_calls = event.get("tool_calls") or []
             if event.get("content") or tool_calls:
                 self._messages.append(
                     Message(
-                        role=event.get("role", "unknown"),
-                        content=event.get("content", ""),
-                        timestamp=event.get("timestamp"),
+                        role=event["type"],
+                        content=event.get("content") or "",
+                        timestamp=event.get("ts"),
                         tool_calls=tool_calls,
                     )
                 )

@@ -66,17 +66,17 @@ def test_from_id_missing_raises(tmp_path):
 # ─── transcript ───────────────────────────────────────────────
 def test_append_and_read_events(tmp_path):
     s = Session.create(tmp_path, tmp_path)
-    s.append({"role": "user", "content": "hi"})
+    s.append({"type": "user", "content": "hi"})
     events = s.read_events()
     assert len(events) == 1
-    assert events[0]["role"] == "user"
-    assert "timestamp" in events[0]  # auto-added
+    assert events[0]["type"] == "user"
+    assert "ts" in events[0]  # auto-added
 
 
-def test_append_preserves_existing_timestamp(tmp_path):
+def test_append_preserves_existing_ts(tmp_path):
     s = Session.create(tmp_path, tmp_path)
-    s.append({"role": "user", "content": "x", "timestamp": "kept"})
-    assert s.read_events()[0]["timestamp"] == "kept"
+    s.append({"type": "user", "content": "x", "ts": "kept"})
+    assert s.read_events()[0]["ts"] == "kept"
 
 
 def test_read_events_empty_when_no_transcript(tmp_path):
@@ -86,11 +86,11 @@ def test_read_events_empty_when_no_transcript(tmp_path):
 
 def test_iter_events_skips_malformed_lines(tmp_path):
     s = Session.create(tmp_path, tmp_path)
-    s.append({"role": "user", "content": "ok"})
+    s.append({"type": "user", "content": "ok"})
     s.transcript_path.open("a", encoding="utf-8").write("not-json\n")
-    s.append({"role": "assistant", "content": "two"})
+    s.append({"type": "assistant", "content": "two"})
     events = list(s.iter_events())
-    assert [e["role"] for e in events] == ["user", "assistant"]
+    assert [e["type"] for e in events] == ["user", "assistant"]
 
 
 # ─── status ───────────────────────────────────────────────────
@@ -112,14 +112,14 @@ def test_mark_failed_sets_error(tmp_path):
 # ─── render_text ──────────────────────────────────────────────
 def test_render_text_formats_roles(tmp_path):
     s = Session.create(tmp_path, tmp_path)
-    s.append({"role": "user", "content": "hello"})
+    s.append({"type": "user", "content": "hello"})
     text = s.render_text()
     assert "USER: hello" in text
 
 
 def test_render_text_truncates_long_content(tmp_path):
     s = Session.create(tmp_path, tmp_path)
-    s.append({"role": "assistant", "content": "x" * 5000})
+    s.append({"type": "assistant", "content": "x" * 5000})
     text = s.render_text()
     assert "... [truncated]" in text
     assert "x" * 5000 not in text  # assert marker-based truncation occurred
@@ -128,9 +128,36 @@ def test_render_text_truncates_long_content(tmp_path):
 def test_render_text_includes_tool_calls(tmp_path):
     s = Session.create(tmp_path, tmp_path)
     s.append({
-        "role": "assistant",
+        "type": "assistant",
         "content": "",
         "tool_calls": [{"function": {"name": "list_files", "arguments": "{}"}}],
     })
     text = s.render_text()
     assert "[tool_call] list_files({})" in text
+
+
+def test_render_text_skips_bookkeeping_events(tmp_path):
+    s = Session.create(tmp_path, tmp_path)
+    s.append({"type": "session_start", "project": "p", "session_id": "x"})
+    s.append({"type": "user", "content": "hello"})
+    s.append({"type": "llm_call", "turn": 1, "usage": {"total_tokens": 3}})
+    s.append({"type": "session_end", "turns": 1})
+    lines = s.render_text().splitlines()
+    assert len(lines) == 1
+    assert "USER: hello" in lines[0]
+
+
+def test_render_text_handles_agent_loop_tool_turn(tmp_path):
+    # agent-loop writes content=null on tool-call-only assistant turns,
+    # and tool results as type=tool with the tool's name.
+    s = Session.create(tmp_path, tmp_path)
+    s.append({
+        "type": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "c1", "function": {"name": "list_files", "arguments": "{}"}}],
+    })
+    s.append({"type": "tool", "name": "list_files", "tool_call_id": "c1", "content": "a.py"})
+    text = s.render_text()
+    assert "] ASSISTANT: \n" in text
+    assert "None" not in text
+    assert "TOOL list_files: a.py" in text

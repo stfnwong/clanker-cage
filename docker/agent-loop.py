@@ -405,7 +405,7 @@ def run_agent(
             session_file,
             "session_start",
             project=os.environ.get("CLANKER_PROJECT_NAME", "unknown"),
-            session_id=os.environ.get("CLANKER_PROJECT_NAME", "unknown"),
+            session_id=os.environ.get("CLANKER_SESSION_ID", "unknown"),
         )
 
     client = get_client()
@@ -608,7 +608,22 @@ def main():
 
     session_file: Path | None = None
     resumed_messages: list | None = None
-    if args.resume:
+    # When launched by the host CLI, the session directory is bind-mounted and
+    # named by CLANKER_SESSION_DIR. Writing there is what makes the transcript
+    # survive the (--rm) container. An existing transcript means the host is
+    # resuming this session, so replay it.
+    host_session_dir = os.environ.get("CLANKER_SESSION_DIR")
+    if host_session_dir and not args.resume:
+        session_file = Path(host_session_dir) / "transcript.jsonl"
+        if session_file.exists() and session_file.stat().st_size > 0:
+            resumed_messages = load_session_history(session_file)
+            print(f"Resuming session: {session_file} "
+                  f"({len(resumed_messages)} messages replayed)", file=sys.stderr)
+        else:
+            session_file.parent.mkdir(parents=True, exist_ok=True)
+            session_file.touch()
+            print(f"New session: {session_file}", file=sys.stderr)
+    elif args.resume:
         # Resume from a specific file
         resume_path = Path(args.resume)
         if not resume_path.is_absolute():

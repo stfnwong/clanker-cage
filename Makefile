@@ -43,7 +43,6 @@ endif
 PLATFORM ?= $(HOST_PLATFORM)
 
 
-
 # ─── Provider Proxy ───────────────────────────────────────────────────
 
 # Platform detection for Rust builds
@@ -136,6 +135,7 @@ lint: ## Lint the Dockerfile and scripts (requires hadolint, shellcheck)
 clean: ## Remove the built images (keeps registry copies safe)
 	$(CONTAINER_TOOL) rmi $(IMAGE_NAME):$(IMAGE_TAG) || true
 	$(CONTAINER_TOOL) rmi $(IMAGE_NAME):latest || true
+	# TODO: add python clean
 	cargo clean
 
 .PHONY: prune

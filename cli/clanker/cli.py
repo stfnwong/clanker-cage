@@ -63,8 +63,8 @@ def _print_banner(cfg: Config, session: Session, proxy: ProxyManager,
     box = "╔" + "═" * 56 + "╗"
     line = "║"
     def row(label: str, value: str) -> str:
-        pad = " " * (55 - len(label) - len(value))
-        return f"║  {label}{pad} {value}║"
+        pad = " " * (52 - len(label) - len(value))
+        return f"║  {label}{pad} {value} ║"
     print(box)
     print(row("clanker", "agent environment"))
     print("╠" + "═" * 56 + "╣")
