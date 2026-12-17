@@ -101,12 +101,24 @@ TOOLS = [
 
 
 # ─── Tool Execution (sandboxed) ──────────────────────────────
+def _resolve_in_workspace(relpath: str) -> Path | None:
+    """Resolve a model-supplied path, or return None if it escapes the workspace.
+
+    resolve() follows symlinks and '..', and an absolute path replaces
+    WORKSPACE entirely, so all of those are caught by the containment check.
+    Uses is_relative_to rather than a string prefix test, which would let
+    '/workspace2/...' through.
+    """
+    root = WORKSPACE.resolve()
+    target = (root / relpath).resolve()
+    return target if target.is_relative_to(root) else None
+
+
 def execute_tool(name: str, args: dict) -> str:
     """Execute a tool and return the result string."""
     if name == "read_file":
-        filepath = (WORKSPACE / args["path"]).resolve()
-        # Safety: ensure path stays inside workspace
-        if not str(filepath).startswith(str(WORKSPACE.resolve())):
+        filepath = _resolve_in_workspace(args["path"])
+        if filepath is None:
             return "Error: path escapes workspace"
         try:
             content = filepath.read_text()
@@ -116,6 +128,22 @@ def execute_tool(name: str, args: dict) -> str:
             return content
         except Exception as e:
             return f"Error reading file: {e}"
+    elif name == "write_file":
+        filepath = _resolve_in_workspace(args["path"])
+        if filepath is None:
+            return "Error: path escapes workspace"
+        if filepath.is_dir():
+            return f"Error: {args['path']} is a directory"
+        content = args.get("content", "")
+        try:
+            filepath.parent.mkdir(parents=True, exist_ok=True)
+            existed = filepath.exists()
+            filepath.write_text(content)
+        except Exception as e:
+            return f"Error writing file: {e}"
+        verb = "Overwrote" if existed else "Created"
+        rel = filepath.relative_to(WORKSPACE.resolve())
+        return f"{verb} {rel} ({len(content.encode())} bytes)"
     elif name == "run_shell":
         # Restrict available commands? At minimum, run inside workspace.
         try:
@@ -151,8 +179,8 @@ def execute_tool(name: str, args: dict) -> str:
             return f"Error: {e}"
     elif name == "list_files":
         directory = args.get("directory", ".")
-        target = (WORKSPACE / directory).resolve()
-        if not str(target).startswith(str(WORKSPACE.resolve())):
+        target = _resolve_in_workspace(directory)
+        if target is None:
             return "Error: path escapes workspace"
         try:
             files = [str(p.relative_to(WORKSPACE)) for p in target.iterdir() if not p.name.startswith(".")]
