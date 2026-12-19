@@ -437,16 +437,16 @@ def run_agent(
         )
 
     client = get_client()
-    if initial_messages:
-        # Continue an existing conversation: keep its history, then append the
-        # new user turn on top.
-        messages = list(initial_messages)
-        messages.append({"role": "user", "content": prompt})
-    else:
-        messages = [
-            {"role": "system", "content": build_system_prompt()},
-            {"role": "user", "content": prompt},
-        ]
+    # The system prompt is not stored in the transcript, so it is rebuilt on
+    # every run, including resumes. A resumed session therefore gets the
+    # current SKILL.md rather than the one it started with. Any system message in the
+    # replayed history is dropped such that there is exactly one at the front.
+    history = [m for m in (initial_messages or []) if m.get("role") != "system"]
+    messages = [
+        {"role": "system", "content": build_system_prompt()},
+        *history,
+        {"role": "user", "content": prompt},
+    ]
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     final = ""
 
