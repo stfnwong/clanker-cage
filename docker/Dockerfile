@@ -29,6 +29,7 @@ ENV PIP_INDEX_URL=https://pypi.internal/simple \
     USE_BUILTIN_RIPGREP=0
 
 COPY docker/bashrc /etc/clanker/bashrc
+COPY docker/PROMPT.md /etc/clanker/PROMPT.md
 
 COPY docker/agent-loop.py /usr/local/bin/agent-loop
 RUN chmod +x /usr/local/bin/agent-loop

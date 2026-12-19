@@ -16,6 +16,9 @@ import httpx  # pip install httpx
 
 # ─── Configuration ──────────────────────────────────────────
 SKILLS_PATH = Path(os.environ.get("CLANKER_SKILLS_PATH", "/etc/clanker/skills"))
+# Base system prompt. The default is baked into the image; point
+# CLANKER_SYSTEM_PROMPT at another file to try a different prompt.
+SYSTEM_PROMPT_PATH = Path(os.environ.get("CLANKER_SYSTEM_PROMPT", "/etc/clanker/PROMPT.md"))
 WORKSPACE = Path("/workspace")
 PROVIDER_SOCKET = Path(os.environ.get("CLANKER_PROVIDER_SOCKET", "/mnt/provider/clanker/provider.sock"))
 PROVIDER_MODE = os.environ.get("CLANKER_PROVIDER_MODE", "socket")  # "socket", "direct", "offline"
@@ -267,12 +270,20 @@ def load_skill_file() -> str:
         return skill_file.read_text()
     return ""
 
+def load_base_prompt(path: Path = SYSTEM_PROMPT_PATH) -> str:
+    """Read the base system prompt. A missing file is an error, not a silent
+    fallback, so a mistyped CLANKER_SYSTEM_PROMPT can't go unnoticed."""
+    try:
+        return path.read_text().strip()
+    except OSError as e:
+        raise RuntimeError(
+            f"Cannot read system prompt {path}: {e.strerror}. "
+            "Set CLANKER_SYSTEM_PROMPT to a readable file."
+        ) from e
+
+
 def build_system_prompt() -> str:
-    base = """You are an expert software engineer working in a containerized sandbox.
-You have access to a workspace at /workspace containing a codebase.
-Use the provided tools to read files, search code, run commands, and make changes.
-Be concise and accurate. Always explain your reasoning before making changes.
-When editing files, use precise diffs."""
+    base = load_base_prompt()
     skills = load_skill_file()
     if skills:
         base += f"\n\n## Project Conventions (SKILL.md):\n{skills}"
@@ -447,7 +458,8 @@ def run_agent(
     if system_msg is None:
         system_msg = {"role": "system", "content": build_system_prompt()}
         if session_file:
-            _log_event(session_file, "system", content=system_msg["content"])
+            _log_event(session_file, "system", content=system_msg["content"],
+                       prompt_file=str(SYSTEM_PROMPT_PATH))
     messages = [
         system_msg,
         *history,
