@@ -436,17 +436,25 @@ def run_agent(
             session_id=os.environ.get("CLANKER_SESSION_ID", "unknown"),
         )
 
-    client = get_client()
-    # The system prompt is not stored in the transcript, so it is rebuilt on
-    # every run, including resumes. A resumed session therefore gets the
-    # current SKILL.md rather than the one it started with. Any system message in the
-    # replayed history is dropped such that there is exactly one at the front.
-    history = [m for m in (initial_messages or []) if m.get("role") != "system"]
+    # A resumed session replays the system prompt it was started with (which 
+    # is logged as a "system" event), so that its instructions don't drift 
+    # if SKILL.md changes. A new session, or one recorded before system events 
+    # were logged, gets a freshly built prompt. This is also logged so that later 
+    # resumes replay the later system prompts.
+    replayed = list(initial_messages or [])
+    system_msg = next((m for m in replayed if m.get("role") == "system"), None)
+    history = [m for m in replayed if m.get("role") != "system"]
+    if system_msg is None:
+        system_msg = {"role": "system", "content": build_system_prompt()}
+        if session_file:
+            _log_event(session_file, "system", content=system_msg["content"])
     messages = [
-        {"role": "system", "content": build_system_prompt()},
+        system_msg,
         *history,
         {"role": "user", "content": prompt},
     ]
+
+    client = get_client()
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     final = ""
 
@@ -545,15 +553,18 @@ def list_sessions(project_sessions_dir: Path):
 def load_session_history(session_file: Path) -> list:
     """Reconstruct the ordered message history from a session JSONL file.
 
-    Replays the saved conversation (user prompts, assistant replies including
-    tool_calls, and tool results) so a follow-up run can continue with full
-    context. Returns a list of OpenAI-formatted messages (not system-prefixed).
+    Replays the saved conversation (including user prompts, assistant replies 
+    including tool_calls, and tool results) into the context window. Returns 
+    a list of OpenAI-formatted messages. If the transcript has a "system" event, 
+    the first such event is returned at the front of the list. Later system events 
+    are ignored.
 
     Older session files (recorded before tool results were logged) contain
     assistant tool_calls with no matching tool results. Such turns cannot be
     resent to the API as-is, so they are dropped from the replay.
     """
     history: list = []
+    system_msg: dict | None = None
     pending: dict | None = None      # buffered assistant msg awaiting tool results
     pending_needed = 0               # how many tool results it still needs
 
@@ -574,7 +585,10 @@ def load_session_history(session_file: Path) -> list:
         except json.JSONDecodeError:
             continue
         etype = ev.get("type")
-        if etype == "user":
+        if etype == "system":
+            if system_msg is None:
+                system_msg = {"role": "system", "content": ev.get("content", "")}
+        elif etype == "user":
             flush_pending()  # a new user turn ends any unresolved tool block
             history.append({"role": "user", "content": ev.get("content", "")})
         elif etype == "assistant":
@@ -605,10 +619,7 @@ def load_session_history(session_file: Path) -> list:
                     flush_pending()
     flush_pending()
 
-    # Drop a leading system prompt if one was ever recorded.
-    if history and history[0].get("role") == "system":
-        history = history[1:]
-    return history
+    return [system_msg, *history] if system_msg else history
 
 
 # ─── CLI Modes ───────────────────────────────────────────────
