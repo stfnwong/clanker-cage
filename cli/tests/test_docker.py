@@ -215,3 +215,29 @@ def test_run_cleans_up_temp_key_and_pointer_on_exit(monkeypatch, tmp_path):
     assert code == 0
     # pointer file removed after run
     assert not pointer.exists()
+
+
+# ─── --system-prompt ──────────────────────────────────────────
+def test_system_prompt_mounted_read_only_under_own_name(tmp_path):
+    prompt = tmp_path / "terse.md"
+    prompt.write_text("Be terse.")
+    dm = make_manager(tmp_path, system_prompt=prompt)
+    mounts, _ = dm._build_mount_args(make_session(dm))
+    assert f"{prompt.resolve()}:/etc/clanker/prompts/terse.md:ro" in mounts
+
+
+def test_system_prompt_env_points_at_mount(tmp_path):
+    prompt = tmp_path / "terse.md"
+    prompt.write_text("Be terse.")
+    dm = make_manager(tmp_path, system_prompt=prompt)
+    env = dm._build_environment(make_session(dm), None)
+    assert "CLANKER_SYSTEM_PROMPT=/etc/clanker/prompts/terse.md" in env
+
+
+def test_no_system_prompt_mount_or_env_by_default(tmp_path):
+    dm = make_manager(tmp_path)
+    s = make_session(dm)
+    mounts, _ = dm._build_mount_args(s)
+    env = dm._build_environment(s, None)
+    assert not any("/etc/clanker/prompts" in m for m in mounts)
+    assert not any(e.startswith("CLANKER_SYSTEM_PROMPT=") for e in env)

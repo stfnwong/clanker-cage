@@ -222,3 +222,48 @@ def test_cli_group_runs():
 #    result = runner.invoke(cli, ["resume", "does-not-exist"])
 #    assert result.exit_code == 1
 #    assert "No session" in result.output
+
+
+# ─── --system-prompt ──────────────────────────────────────────
+@pytest.mark.parametrize("argv", [["run"], ["prompt", "hello"]])
+def test_system_prompt_flag_reaches_launch_and_metadata(tmp_path, monkeypatch, argv):
+    monkeypatch.setenv("CLANKER_CACHE", str(tmp_path / "cache"))
+    prompt = tmp_path / "pirate.md"
+    prompt.write_text("Arr.")
+    launched = {}
+    monkeypatch.setattr("clanker.cli._launch",
+                        lambda cfg, session, **kw: launched.update(cfg=cfg, session=session) or 0)
+    result = CliRunner().invoke(
+        cli, [argv[0], "--project", str(tmp_path), "--system-prompt", str(prompt), *argv[1:]])
+    assert result.exit_code == 0, result.output
+    assert launched["cfg"].system_prompt == prompt.resolve()
+    assert launched["session"].metadata["system_prompt"] == str(prompt.resolve())
+
+
+def test_system_prompt_flag_rejects_missing_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLANKER_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr("clanker.cli._launch", lambda *a, **kw: pytest.fail("should not launch"))
+    result = CliRunner().invoke(
+        cli, ["run", "--project", str(tmp_path), "--system-prompt", str(tmp_path / "nope.md")])
+    assert result.exit_code == 2
+    assert "does not exist" in result.output
+
+
+def test_no_system_prompt_leaves_metadata_clean(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLANKER_CACHE", str(tmp_path / "cache"))
+    launched = {}
+    monkeypatch.setattr("clanker.cli._launch",
+                        lambda cfg, session, **kw: launched.update(cfg=cfg, session=session) or 0)
+    result = CliRunner().invoke(cli, ["run", "--project", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert launched["cfg"].system_prompt is None
+    assert "system_prompt" not in launched["session"].metadata
+
+
+def test_print_banner_shows_prompt_name(tmp_path, capsys):
+    prompt = tmp_path / "pirate.md"
+    prompt.write_text("Arr.")
+    cfg = Config(Platform.LINUX, tmp_path, system_prompt=prompt)
+    s = Session.create(cfg.sessions_root, tmp_path)
+    _print_banner(cfg, s, mock.Mock(health_check=lambda: True), booted_proxy=False)
+    assert "pirate.md" in capsys.readouterr().out

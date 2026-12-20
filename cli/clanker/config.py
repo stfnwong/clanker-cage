@@ -31,6 +31,10 @@ DOCKERFILE_DIR = REPO_ROOT
 
 IMAGE_TAG = "clanker:latest"
 
+# Where a --system-prompt file is mounted inside the container. The file keeps
+# its own name so agent-loop's logged prompt_file says which prompt was used.
+SYSTEM_PROMPT_CONTAINER_DIR = "/etc/clanker/prompts"
+
 DEFAULT_MODEL = os.environ.get("CLANKER_MODEL", "deepseek-chat")
 DEFAULT_PROVIDER = os.environ.get("CLANKER_PROVIDER", "deepseek")
 
@@ -73,6 +77,7 @@ class Config:
         cache_dir: Path | None = None,
         secrets_dir: Path | None = None,
         skills_dir: Path | None = None,
+        system_prompt: Path | None = None,
     ) -> None:
         self.platform: Platform = platform
         self.project_root: Path = Path(project_root).expanduser().resolve()
@@ -104,6 +109,12 @@ class Config:
             else find_repo_root() / "skills"
         )
         self.sessions_root: Path = self.cache_dir / "sessions"
+        # Optional host file that replaces the image's default system prompt.
+        self.system_prompt: Path | None = (
+            Path(system_prompt).expanduser().resolve()
+            if system_prompt is not None
+            else None
+        )
 
         # Volume-mount option for /workspace (delegated on macOS for speed).
         self.workspace_mount_opts: str = "rw,delegated" if platform == Platform.MACOS else "rw"
@@ -143,6 +154,13 @@ class Config:
         """Sanitized project basename, safe to use in paths and volumes."""
         name = self.project_root.name
         return "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
+
+    @property
+    def system_prompt_container_path(self) -> str | None:
+        """Container path the --system-prompt file is mounted at, if any."""
+        if self.system_prompt is None:
+            return None
+        return f"{SYSTEM_PROMPT_CONTAINER_DIR}/{self.system_prompt.name}"
 
     def provider_key_file(self) -> Path:
         return self.secrets_dir / "provider.key"

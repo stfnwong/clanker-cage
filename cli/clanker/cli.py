@@ -44,7 +44,8 @@ def _build_config(
     cache_dir: str | None = None,
     secrets_dir: str | None = None, 
     model: str=DEFAULT_MODEL,
-    provider: str=DEFAULT_PROVIDER
+    provider: str=DEFAULT_PROVIDER,
+    system_prompt: str | None = None,
 ) -> Config:
     """Construct a Config from CLI inputs + environment defaults."""
     return Config(
@@ -54,7 +55,17 @@ def _build_config(
         secrets_dir=Path(secrets_dir) if secrets_dir else None,
         model=model,
         provider=provider,
+        system_prompt=Path(system_prompt) if system_prompt else None,
     )
+
+
+def _new_session(cfg: Config) -> Session:
+    """Create a session, recording the run's settings in its metadata."""
+    extra = {}
+    if cfg.system_prompt is not None:
+        extra["system_prompt"] = str(cfg.system_prompt)
+    return Session.create(cfg.sessions_root, cfg.project_root,
+                          model=cfg.model, provider=cfg.provider, **extra)
 
 
 def _print_banner(cfg: Config, session: Session, proxy: ProxyManager,
@@ -72,6 +83,7 @@ def _print_banner(cfg: Config, session: Session, proxy: ProxyManager,
     print(row("Provider:", cfg.provider or "[No provider]"))
     print(row("Model:", cfg.model or "[No model]"))
     print(row("Mode:", cfg.provider_mode))
+    print(row("Prompt:", cfg.system_prompt.name if cfg.system_prompt else "default"))
     print(row("Session:", session.session_id))
     print(row("Container:", f"clanker-{session.session_id}"))
     print(row("Proxy:", "booted" if booted_proxy else "already up" if proxy.health_check() else "offline"))
@@ -225,19 +237,23 @@ def cli() -> None:
 @click.option("--stop-proxy", is_flag=True, help="Stop the proxy after the session.")
 @click.option("--model", default=None, help="Override the default model.")
 @click.option("--provider", default=None, help="Override the default provider.")
+@click.option("--system-prompt", default=None,
+              type=click.Path(exists=True, dir_okay=False, readable=True),
+              help="Use this file as the system prompt instead of the image's PROMPT.md.")
 @click.option("--tui", is_flag=True,
               help="Use the textual TUI to supply the prompt buffer instead of a shell.")
 def run(project: str, no_proxy: bool, stop_proxy: bool,
         model: Optional[str], provider: Optional[str],
+        system_prompt: Optional[str] = None,
         tui: bool = False) -> int:
     """Start a new interactive clanker session (default)."""
     cfg = _build_config(
         project, 
         model=model or DEFAULT_MODEL, 
-        provider=provider or DEFAULT_PROVIDER
+        provider=provider or DEFAULT_PROVIDER,
+        system_prompt=system_prompt,
     )
-    session = Session.create(cfg.sessions_root, cfg.project_root,
-                             model=cfg.model, provider=cfg.provider)
+    session = _new_session(cfg)
     if tui:
         return _launch_tui(cfg, start_proxy=not no_proxy,
                            stop_proxy=stop_proxy, session=session)
@@ -253,10 +269,13 @@ def run(project: str, no_proxy: bool, stop_proxy: bool,
 @click.option("-e", "--editor", is_flag=True, help="Compose the prompt in $EDITOR.")
 @click.option("--model", default=None)
 @click.option("--provider", default=None)
+@click.option("--system-prompt", default=None,
+              type=click.Path(exists=True, dir_okay=False, readable=True),
+              help="Use this file as the system prompt instead of the image's PROMPT.md.")
 @click.argument("prompt", nargs=-1)
 def prompt(project: str, no_proxy: bool, pipe: bool, editor: bool,
            model: Optional[str], provider: Optional[str],
-           prompt: tuple) -> int:
+           system_prompt: Optional[str], prompt: tuple) -> int:
     """Run the agent for a single prompt, then exit."""
     text = _collect_initial_prompt(" ".join(prompt) if prompt else None,
                                    pipe, editor)
@@ -267,10 +286,10 @@ def prompt(project: str, no_proxy: bool, pipe: bool, editor: bool,
     cfg = _build_config(
         project, 
         model=model or DEFAULT_MODEL, 
-        provider=provider or DEFAULT_PROVIDER
+        provider=provider or DEFAULT_PROVIDER,
+        system_prompt=system_prompt,
     )
-    session = Session.create(cfg.sessions_root, cfg.project_root,
-                             model=cfg.model, provider=cfg.provider)
+    session = _new_session(cfg)
     return _launch(cfg, start_proxy=not no_proxy, stop_proxy=False,
                    session=session, initial_prompt=text.strip())
 

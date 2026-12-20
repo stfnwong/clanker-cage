@@ -72,6 +72,10 @@ class DockerManager:
             volume_name = f"clanker-venv-{project_root.name}"
             mounts.append(f"{volume_name}:/workspace/.venv")
 
+        # Alternative system prompt (read-only, so the agent can't edit it)
+        if cfg.system_prompt is not None:
+            mounts.append(f"{cfg.system_prompt}:{cfg.system_prompt_container_path}:ro")
+
         # Session directory (mounted for transcript logging)
         session.mkdir()
         mounts.append(f"{session.session_dir}:/session:rw")
@@ -128,6 +132,8 @@ class DockerManager:
             f"LINES={os.environ.get('LINES', '')}",
             f"COLUMNS={os.environ.get('COLUMNS', '')}",
         ]
+        if cfg.system_prompt is not None:
+            env.append(f"CLANKER_SYSTEM_PROMPT={cfg.system_prompt_container_path}")
         if initial_prompt:
             env.append(f"CLANKER_INITIAL_PROMPT={initial_prompt}")
         return env
