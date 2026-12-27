@@ -112,9 +112,9 @@ The idea is something like this
 The idea is that the container is a kind of throwaway sandbox in which we can constrain the agent. The original motivation is my paranoia about data loss, so at the time of writing there isn't any specific defense against prompt injection, data exfiltration, etc. The imagined workflow looks like 
 
 - Clone this repo 
-- From here build the image (`make build`)
-- Take `clanker` and copy it somewhere so that its on `$PATH`, perhaps somewhere like `/usr/local/bin`, or `~/.local/bin`.
-- The idea of `clanker` is that it gives a set of commands which put a new `clanker-cage` into the current project directory. So `cd to/where/project/is && clanker up && clanker attach` is the intended workflow.
+- Run `make install`. This builds the image and the provider proxy, and installs the `clanker` CLI with `uv tool install --editable ./cli` (so it needs [uv](https://docs.astral.sh/uv/)). The install is editable because the CLI finds the Dockerfile and `skills/` in this checkout, so keep the clone where it is. `make install-cli` installs only the CLI.
+- `~/.local/bin` must be on `$PATH`.
+- Then `cd to/where/project/is && clanker` starts a session with the project mounted at `/workspace`. `clanker --help` lists the other commands (`prompt`, `resume`, `log`, `sessions`, `status`, `stop`).
 
 
 # Proxy setup

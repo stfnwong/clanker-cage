@@ -147,14 +147,26 @@ prune: ## Aggressively remove all unused Docker data (careful!)
 .PHONY: install
 install: build ## Build and install everything (container image + host tools)
 	@mkdir -p $(INSTALL_DIR)
-	@ln -sf $(CURDIR)/clanker $(INSTALL_DIR)/clanker
+	@# Editable install: the CLI finds the Dockerfile and skills/ relative to
+	@# its own source, so it must run from this checkout. --force replaces any
+	@# old `clanker` entry point (e.g. a symlink to the former bash script).
+	uv tool install --force --editable ./cli
 	@ln -sf $(CURDIR)/clanker-proxy-start.sh $(INSTALL_DIR)/clanker-proxy-start
 	@ln -sf $(CURDIR)/$(PROXY_BINARY) $(INSTALL_DIR)/provider-proxy
 	@echo "Installed:"
-	@echo "  clanker        -> $(INSTALL_DIR)/clanker"
+	@echo "  clanker        -> $$(uv tool dir --bin)/clanker (uv tool, editable)"
 	@echo "  provider-proxy -> $(INSTALL_DIR)/provider-proxy"
 	@echo ""
 	@echo "Make sure $(INSTALL_DIR) is on your PATH."
+
+.PHONY: install-cli
+install-cli: ## Install only the clanker CLI (no image or proxy build)
+	uv tool install --force --editable ./cli
+
+.PHONY: uninstall
+uninstall: ## Remove the clanker CLI and proxy links
+	uv tool uninstall clanker-cli || true
+	rm -f $(INSTALL_DIR)/clanker-proxy-start $(INSTALL_DIR)/provider-proxy
 
 
 # ─── Help ────────────────────────────────────────────────────

@@ -223,10 +223,25 @@ def _collect_initial_prompt(prompt: str | None, pipe: bool, editor: bool) -> str
 
 
 # ─── command group ────────────────────────────────────────────
-@click.group()
+@click.group(invoke_without_command=True)
 @click.version_option(package_name="clanker-cli", prog_name="clanker")
-def cli() -> None:
-    """clanker — a sandboxed agent environment."""
+@click.pass_context
+def cli(ctx: click.Context) -> int | None:
+    """clanker — a sandboxed agent environment.
+
+    With no command, starts a new session (same as `clanker run`).
+    """
+    if ctx.invoked_subcommand is None:
+        return ctx.invoke(run)
+    return None
+
+
+@cli.result_callback()
+def _exit_with_status(code: int | None, **_: object) -> None:
+    """Commands return an exit code (e.g. the container's), but click ignores
+    return values, so pass it on to the shell explicitly."""
+    if isinstance(code, int) and code != 0:
+        sys.exit(code)
 
 
 # ─── default: clanker (no subcommand) drops you into a shell ──

@@ -204,24 +204,23 @@ def test_cli_group_runs():
         assert name in result.output
 
 
-# TODO: revist this
-#def test_prompt_empty_arg_returns_error():
-#    runner = CliRunner()
-#    with mock.patch("clanker.cli._build_config") as bc:
-#        bc.side_effect = AssertionError("_build_config should not be reached")
-#        result = runner.invoke(cli, ["prompt"], input="")
-#        # No text anywhere -> exit code 2
-#        assert result.exit_code == 2
-#        assert "no text given" in result.output
+def test_prompt_empty_arg_returns_error():
+    runner = CliRunner()
+    with mock.patch("clanker.cli._build_config") as bc:
+        bc.side_effect = AssertionError("_build_config should not be reached")
+        result = runner.invoke(cli, ["prompt"], input="")
+        # No text anywhere -> exit code 2
+        assert result.exit_code == 2
+        assert "no text given" in result.output
 
 
-# TODO: revist this
-#def test_resume_missing_session_returns_error(tmp_path, monkeypatch):
-#    monkeypatch.chdir(tmp_path)
-#    runner = CliRunner()
-#    result = runner.invoke(cli, ["resume", "does-not-exist"])
-#    assert result.exit_code == 1
-#    assert "No session" in result.output
+def test_resume_missing_session_returns_error(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(cli, ["resume", "does-not-exist"])
+    assert result.exit_code == 1
+    assert "No session" in result.output
+
 
 
 # ─── --system-prompt ──────────────────────────────────────────
@@ -267,3 +266,24 @@ def test_print_banner_shows_prompt_name(tmp_path, capsys):
     s = Session.create(cfg.sessions_root, tmp_path)
     _print_banner(cfg, s, mock.Mock(health_check=lambda: True), booted_proxy=False)
     assert "pirate.md" in capsys.readouterr().out
+
+
+# ─── bare `clanker` and exit status ───────────────────────────
+def test_bare_clanker_starts_a_session(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLANKER_CACHE", str(tmp_path / "cache"))
+    launched = {}
+    monkeypatch.setattr("clanker.cli._launch",
+                        lambda cfg, session, **kw: launched.update(cfg=cfg, kw=kw) or 0)
+    result = CliRunner().invoke(cli, [])
+    assert result.exit_code == 0, result.output
+    assert launched["cfg"].project_root == tmp_path.resolve()
+    assert launched["kw"]["start_proxy"] is True
+
+
+@pytest.mark.parametrize("argv", [[], ["run"], ["prompt", "hi"]])
+def test_container_exit_status_is_passed_on(tmp_path, monkeypatch, argv):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLANKER_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr("clanker.cli._launch", lambda *a, **kw: 3)
+    assert CliRunner().invoke(cli, argv).exit_code == 3
