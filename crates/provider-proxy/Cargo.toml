@@ -1,11 +1,23 @@
 [package]
 name = "clanker-provider-proxy"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 hyper = { version = "0.14", features = ["full"] }
-reqwest = { version = "0.11", features = ["json", "stream"] }
+# rustls with bundled root certificates, so a static binary on a scratch
+# image needs nothing from the base image to make HTTPS calls.
+reqwest = { version = "0.11", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = { version = "0.3", default-features = false }
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+sha2 = "0.10"
+hex = "0.4"
 anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
