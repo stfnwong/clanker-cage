@@ -117,6 +117,11 @@ The idea is that the container is a kind of throwaway sandbox in which we can co
 - Then `cd to/where/project/is && clanker` starts a session with the project mounted at `/workspace`. `clanker --help` lists the other commands (`prompt`, `resume`, `log`, `sessions`, `status`, `stop`).
 
 
+# Design documents
+
+- [The provider proxy as a sidecar container](docs/proxy-sidecar.md) (draft): the planned replacement for the host proxy service described below, plus the container settings, the proxy's trace format and where policy will fit.
+
+
 # Proxy setup
 Communication between the agent and container is proxied through a separate process. This is implemented as a long running process in a platform specific way. 
 
