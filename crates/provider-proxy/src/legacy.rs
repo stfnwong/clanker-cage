@@ -1,6 +1,10 @@
-use anyhow::{anyhow, Result};
-use hyper::service::{make_service_fn, service_fn};
-use hyper::{Body, Client, Method, Request, Response, Server, StatusCode};
+//! LEGACY: the host-service proxy (systemd/launchd), kept unchanged until the
+//! sidecar replaces it (docs/proxy-sidecar.md, build plan steps 3-5). Used when
+//! the binary is started without --config. Delete this module with the services.
+
+use anyhow::Result;
+use hyper::service::service_fn;
+use hyper::{Body, Method, Request, Response, StatusCode};
 use std::convert::Infallible;
 use std::env;
 use std::path::PathBuf;
@@ -163,11 +167,6 @@ async fn run_unix(socket_path: PathBuf) -> Result<()> {
         tokio::spawn(async move {
 
             let service = service_fn(handle_request);
-
-            //let service = make_service_fn(|_| async {
-            //    Ok::<_, Infallible>(service_fn(handle_request))
-            //});
-
             let http = hyper::server::conn::Http::new();
             if let Err(e) = http
                 .serve_connection(stream, service)
@@ -180,9 +179,7 @@ async fn run_unix(socket_path: PathBuf) -> Result<()> {
 }
 
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let args: Vec<String> = env::args().collect();
+pub async fn run(args: &[String]) -> Result<()> {
     let tcp_mode = args.iter().any(|a| a == "--tcp");
     let port = args
         .iter()
