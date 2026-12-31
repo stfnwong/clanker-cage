@@ -4,11 +4,13 @@ version = "0.2.0"
 edition = "2021"
 
 [dependencies]
-tokio = { version = "1", features = ["full"] }
-hyper = { version = "0.14", features = ["full"] }
-# rustls with bundled root certificates, so a static binary on a scratch
-# image needs nothing from the base image to make HTTPS calls.
-reqwest = { version = "0.11", default-features = false, features = ["json", "stream", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-graceful", "http1"] }
+http-body-util = "0.1"
+# rustls verifies certificates against the system's root certificates, so the
+# scratch image copies in a CA bundle (docker/proxy.Dockerfile).
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 futures-util = { version = "0.3", default-features = false }
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
