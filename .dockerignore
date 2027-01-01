@@ -1,0 +1,8 @@
+# Allowlist: the build context holds only what the images copy.
+# This keeps target/ (gigabytes) and secrets/ out of every build.
+*
+!docker/
+!crates/
+!Cargo.toml
+!Cargo.lock
+**/__pycache__

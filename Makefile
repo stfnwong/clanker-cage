@@ -3,6 +3,7 @@
 
 # ─── Configuration ───────────────────────────────────────────
 IMAGE_NAME     := clanker
+PROXY_IMAGE    := clanker-proxy
 REGISTRY       ?= ghcr.io/your-username   # Set your default registry
 GIT_HASH       := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 DATE_TAG       := $(shell date +%Y%m%d)
@@ -63,7 +64,7 @@ else
 endif
 
 
-PROXY_SRC := crates/provider-proxy/src/main.rs
+PROXY_SRC := $(wildcard crates/provider-proxy/src/*.rs) crates/provider-proxy/Cargo.toml
 PROXY_BINARY := target/release/clanker-provider-proxy
 
 .PHONY: build-proxy
@@ -74,9 +75,21 @@ $(PROXY_BINARY): $(PROXY_SRC) Cargo.toml Cargo.lock
 	@cargo build --release -p clanker-provider-proxy
 
 
+# The proxy sidecar image: a static binary on scratch (docs/proxy-sidecar.md §5.3).
+.PHONY: build-proxy-image
+build-proxy-image: ## Build the provider proxy image
+	$(CONTAINER_TOOL) build \
+		--platform $(PLATFORM) \
+		-f docker/proxy.Dockerfile \
+		-t $(PROXY_IMAGE):$(IMAGE_TAG) \
+		-t $(PROXY_IMAGE):latest \
+		.
+
+
 # ─── Build ───────────────────────────────────────────────────
+# build-proxy is the host binary for the legacy proxy service, removed in step 5.
 .PHONY: build
-build: build-proxy   ## Build the container image
+build: build-proxy build-proxy-image   ## Build the agent and proxy images
 	$(CONTAINER_TOOL) build \
 		--platform $(PLATFORM) \
 		-f docker/Dockerfile \
@@ -135,6 +148,8 @@ lint: ## Lint the Dockerfile and scripts (requires hadolint, shellcheck)
 clean: ## Remove the built images (keeps registry copies safe)
 	$(CONTAINER_TOOL) rmi $(IMAGE_NAME):$(IMAGE_TAG) || true
 	$(CONTAINER_TOOL) rmi $(IMAGE_NAME):latest || true
+	$(CONTAINER_TOOL) rmi $(PROXY_IMAGE):$(IMAGE_TAG) || true
+	$(CONTAINER_TOOL) rmi $(PROXY_IMAGE):latest || true
 	# TODO: add python clean
 	cargo clean
 
