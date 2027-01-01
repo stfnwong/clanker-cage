@@ -4,13 +4,14 @@
 //! per-call state internally. State that spans the session (like the trace file,
 //! totals, budgets, etc) lives behind an `Arc` that the step holds.
 //!
-//! For one call the order of events is 
-//! 1. `before_forward` on each step in order. The first `Deny` that we encounter 
-//!     stops the call. 
+//! For one call the order of events is:
+//!
+//! 1. `before_forward` on each step in order. The first `Deny` that we encounter
+//!    stops the call.
 //! 2. `on_chunk` which is called on each step for every chunk of the providers
-//!     response.
+//!    response.
 //! 3. `on_complete` which is called on each step in order. This is called exactly
-//!     once irrespective of what happened.
+//!    once irrespective of what happened.
 //!
 //! The final step is the recorder so that all events are visible and can be recorded.
 

@@ -4,9 +4,10 @@
 //! added) and `GET /health`. Every other request gets 404. Every request except
 //! `/health` passes through the steps and is recorded.
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
@@ -14,11 +15,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use futures_util::Stream;
-use hyper::body::HttpBody;
+use futures_util::{Stream, TryStreamExt};
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full, StreamBody};
+use hyper::body::{Frame, Incoming};
 use hyper::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE};
-use hyper::service::{make_service_fn, service_fn};
-use hyper::{Body, Method, Request, Response, Server, StatusCode};
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use hyper_util::server::graceful::GracefulShutdown;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -32,6 +37,15 @@ pub const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 /// After a shutdown signal, how long in-flight calls get to finish.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 pub const CALL_ID_HEADER: &str = "x-clanker-call-id";
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+/// Response body: either a whole buffer or the provider's stream passed through.
+/// Not `Sync` because the stream holds the call's steps.
+type Body = UnsyncBoxBody<Bytes, BoxError>;
+
+fn full(data: impl Into<Bytes>) -> Body {
+    Full::new(data.into()).map_err(|never| match never {}).boxed_unsync()
+}
 
 struct Proxy {
     cfg: Config,
@@ -52,7 +66,7 @@ impl Proxy {
     }
 }
 
-/// Run the proxy until `shutdown` resolves (with a reason such as "sigterm").
+/// Run the proxy until `shutdown` resolves (with some reason such as "sigterm").
 /// Then give in-flight calls a few seconds and write `proxy_end`.
 pub async fn run<F>(cfg: Config, shutdown: F) -> Result<()>
 where
@@ -68,44 +82,56 @@ where
     // A ready file from an earlier run would make the CLI think we're up.
     let _ = std::fs::remove_file(&cfg.trace.ready_file);
 
-    let listener = std::net::TcpListener::bind(cfg.listen)
+    let listener = tokio::net::TcpListener::bind(cfg.listen)
+        .await
         .with_context(|| format!("cannot listen on {}", cfg.listen))?;
-    listener.set_nonblocking(true)?;
     let addr: SocketAddr = listener.local_addr()?;
 
     trace.write_start(&cfg, addr)?;
     let ready_file = cfg.trace.ready_file.clone();
     let proxy = Arc::new(Proxy { cfg, key, client, trace: trace.clone(), seq: AtomicU64::new(0) });
 
-    let make_svc = make_service_fn(move |_| {
-        let proxy = proxy.clone();
-        async move {
-            Ok::<_, std::convert::Infallible>(service_fn(move |req| {
-                let proxy = proxy.clone();
-                async move { Ok::<_, std::convert::Infallible>(handle(proxy, req).await) }
-            }))
-        }
-    });
-
-    let (reason_tx, reason_rx) = tokio::sync::oneshot::channel::<&'static str>();
-    let server = Server::from_tcp(listener)?
-        .serve(make_svc)
-        .with_graceful_shutdown(async move {
-            let reason = shutdown.await;
-            let _ = reason_tx.send(reason);
-        });
-    let server = tokio::spawn(server);
-
     std::fs::write(&ready_file, format!("{addr}\n"))
         .with_context(|| format!("cannot write ready file {}", ready_file.display()))?;
     eprintln!("clanker-proxy: listening on {addr}");
 
-    let reason = reason_rx.await.unwrap_or("server_error");
-    match tokio::time::timeout(SHUTDOWN_GRACE, server).await {
-        Ok(Ok(Err(e))) => eprintln!("clanker-proxy: server error: {e}"),
-        Ok(Err(e)) => eprintln!("clanker-proxy: server task failed: {e}"),
-        Err(_) => eprintln!("clanker-proxy: calls still running after {SHUTDOWN_GRACE:?}; stopping anyway"),
-        Ok(Ok(Ok(()))) => {}
+    // hyper 1 has no server loop of its own. accept connections here and hand
+    // each to hyper. `graceful` tracks them so shutdown can wait for them.
+    let http = hyper::server::conn::http1::Builder::new();
+    let graceful = GracefulShutdown::new();
+    let mut shutdown = pin!(shutdown);
+    let reason = loop {
+        tokio::select! {
+            reason = &mut shutdown => break reason,
+            accepted = listener.accept() => {
+                let stream = match accepted {
+                    Ok((stream, _)) => stream,
+                    Err(e) => {
+                        // For example, out of file descriptors. Don't spin.
+                        eprintln!("clanker-proxy: accept failed: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
+                let proxy = proxy.clone();
+                let service = service_fn(move |req| {
+                    let proxy = proxy.clone();
+                    async move { Ok::<_, Infallible>(handle(proxy, req).await) }
+                });
+                let conn = graceful.watch(http.serve_connection(TokioIo::new(stream), service));
+                tokio::spawn(async move {
+                    if let Err(e) = conn.await {
+                        eprintln!("clanker-proxy: connection error: {e}");
+                    }
+                });
+            }
+        }
+    };
+
+    // Stop accepting - let idle connections close and in-flight calls finish.
+    drop(listener);
+    if tokio::time::timeout(SHUTDOWN_GRACE, graceful.shutdown()).await.is_err() {
+        eprintln!("clanker-proxy: calls still running after {SHUTDOWN_GRACE:?}; stopping anyway");
     }
     let _ = std::fs::remove_file(&ready_file);
     trace.write_end(reason)
@@ -116,14 +142,16 @@ fn error_response(status: StatusCode, kind: &str, message: &str, code: Option<&s
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
+        .body(full(body.to_string()))
         .expect("valid response")
 }
 
-async fn read_body(body: &mut Body) -> std::result::Result<Vec<u8>, (StatusCode, String)> {
+async fn read_body(body: &mut Incoming) -> std::result::Result<Vec<u8>, (StatusCode, String)> {
     let mut buf = Vec::new();
-    while let Some(chunk) = body.data().await {
-        let chunk = chunk.map_err(|e| (StatusCode::BAD_REQUEST, format!("cannot read request body: {e}")))?;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| (StatusCode::BAD_REQUEST, format!("cannot read request body: {e}")))?;
+        // Trailers, if any, are ignored.
+        let Ok(chunk) = frame.into_data() else { continue };
         if buf.len() + chunk.len() > MAX_REQUEST_BYTES {
             return Err((StatusCode::PAYLOAD_TOO_LARGE,
                         format!("request body larger than {MAX_REQUEST_BYTES} bytes")));
@@ -133,7 +161,7 @@ async fn read_body(body: &mut Body) -> std::result::Result<Vec<u8>, (StatusCode,
     Ok(buf)
 }
 
-/// Complete a call that ends before reaching the provider, and return its response.
+/// Complete a call that ends before reaching the provider and return its response.
 fn finish_early(steps: &mut Steps, call: &mut Call, outcome: Outcome, status: StatusCode,
                 response: Response<Body>) -> Response<Body> {
     call.outcome = outcome;
@@ -142,10 +170,10 @@ fn finish_early(steps: &mut Steps, call: &mut Call, outcome: Outcome, status: St
     response
 }
 
-async fn handle(proxy: Arc<Proxy>, req: Request<Body>) -> Response<Body> {
+async fn handle(proxy: Arc<Proxy>, req: Request<Incoming>) -> Response<Body> {
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
     if method == Method::GET && path == "/health" {
-        return Response::new(Body::from("ok"));
+        return Response::new(full("ok"));
     }
 
     let seq = proxy.seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -236,14 +264,15 @@ async fn handle(proxy: Arc<Proxy>, req: Request<Body>) -> Response<Body> {
     } else {
         builder = builder.header(CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
     }
-    builder.body(Body::wrap_stream(stream)).expect("valid response")
+    let body = StreamBody::new(stream.map_ok(Frame::data).map_err(BoxError::from));
+    builder.body(body.boxed_unsync()).expect("valid response")
 }
 
 type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>;
 
-/// Pass the provider's response thorugh to the client showng each chunk to the steps.
-/// This completes the call exactly once, either at the end of the response, on an 
-/// error, or when the client drops.
+/// Pass the provider's response through to the client showing each chunk to the steps.
+/// This completes the call exactly once, either at the end of the response, on an error
+/// or when the client drops.
 struct CallStream {
     inner: ByteStream,
     call: Option<Call>,

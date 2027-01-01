@@ -7,6 +7,7 @@
 //!   fake-500   HTTP 500 with an error body
 //!   fake-slow  first chunk, then a long pause (to test a client going away)
 
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,8 +15,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use clanker_provider_proxy::{config::Config, server};
-use hyper::service::{make_service_fn, service_fn};
-use hyper::{Body, Request, Response, Server};
+use futures_util::{stream, StreamExt};
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full, StreamBody};
+use hyper::body::{Frame, Incoming};
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -45,58 +51,71 @@ struct Seen {
     body: Vec<u8>,
 }
 
-async fn fake_provider(seen: Arc<Mutex<Vec<Seen>>>) -> SocketAddr {
-    let make_svc = make_service_fn(move |_| {
-        let seen = seen.clone();
-        async move {
-            Ok::<_, std::convert::Infallible>(service_fn(move |req: Request<Body>| {
-                let seen = seen.clone();
-                async move {
-                    let path = req.uri().path().to_owned();
-                    let authorization = req.headers().get("authorization")
-                        .map(|v| v.to_str().unwrap().to_owned());
-                    let call_id_forwarded = req.headers().contains_key("x-clanker-call-id");
-                    let body = hyper::body::to_bytes(req.into_body()).await.unwrap().to_vec();
-                    let model = serde_json::from_slice::<Value>(&body).ok()
-                        .and_then(|v| v["model"].as_str().map(str::to_owned))
-                        .unwrap_or_default();
-                    seen.lock().unwrap().push(Seen { path, authorization, call_id_forwarded, body });
+type Body = UnsyncBoxBody<Bytes, Infallible>;
 
-                    let resp = match model.as_str() {
-                        "fake-sse" => {
-                            let pieces: Vec<Result<Bytes, std::io::Error>> = sse_body().into_bytes()
-                                .chunks(11).map(|c| Ok(Bytes::copy_from_slice(c))).collect();
-                            Response::builder().header("content-type", "text/event-stream")
-                                .body(Body::wrap_stream(futures_util::stream::iter(pieces))).unwrap()
-                        }
-                        "fake-json" => Response::builder().header("content-type", "application/json")
-                            .body(Body::from(json!({
-                                "choices": [{"message": {"content": "x"}, "finish_reason": "tool_calls"}],
-                                "usage": {"prompt_tokens": 10, "completion_tokens": 2},
-                            }).to_string())).unwrap(),
-                        "fake-500" => Response::builder().status(500)
-                            .header("content-type", "application/json")
-                            .body(Body::from(r#"{"error":{"message":"provider fell over"}}"#)).unwrap(),
-                        "fake-slow" => {
-                            let (mut tx, body) = Body::channel();
-                            tokio::spawn(async move {
-                                let _ = tx.send_data(Bytes::from("data: {\"choices\":[]}\n\n")).await;
-                                tokio::time::sleep(Duration::from_millis(300)).await;
-                                // By now the client has gone; this send fails and the body ends.
-                                let _ = tx.send_data(Bytes::from("data: [DONE]\n\n")).await;
-                            });
-                            Response::builder().header("content-type", "text/event-stream").body(body).unwrap()
-                        }
-                        other => panic!("fake provider: unexpected model {other:?}"),
-                    };
-                    Ok::<_, std::convert::Infallible>(resp)
-                }
-            }))
+fn full(data: impl Into<Bytes>) -> Body {
+    Full::new(data.into()).boxed_unsync()
+}
+
+fn streamed(pieces: impl futures_util::Stream<Item = Bytes> + Send + 'static) -> Body {
+    StreamBody::new(pieces.map(|b| Ok(Frame::data(b)))).boxed_unsync()
+}
+
+async fn respond(seen: Arc<Mutex<Vec<Seen>>>, req: Request<Incoming>) -> Response<Body> {
+    let path = req.uri().path().to_owned();
+    let authorization = req.headers().get("authorization")
+        .map(|v| v.to_str().unwrap().to_owned());
+    let call_id_forwarded = req.headers().contains_key("x-clanker-call-id");
+    let body = req.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let model = serde_json::from_slice::<Value>(&body).ok()
+        .and_then(|v| v["model"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    seen.lock().unwrap().push(Seen { path, authorization, call_id_forwarded, body });
+
+    match model.as_str() {
+        "fake-sse" => {
+            let pieces: Vec<Bytes> = sse_body().into_bytes()
+                .chunks(11).map(Bytes::copy_from_slice).collect();
+            Response::builder().header("content-type", "text/event-stream")
+                .body(streamed(stream::iter(pieces))).unwrap()
+        }
+        "fake-json" => Response::builder().header("content-type", "application/json")
+            .body(full(json!({
+                "choices": [{"message": {"content": "x"}, "finish_reason": "tool_calls"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+            }).to_string())).unwrap(),
+        "fake-500" => Response::builder().status(500)
+            .header("content-type", "application/json")
+            .body(full(r#"{"error":{"message":"provider fell over"}}"#)).unwrap(),
+        "fake-slow" => {
+            // Stream one chunk, then a pause long enough for the client to go away.
+            let first = stream::once(async { Bytes::from("data: {\"choices\":[]}\n\n") });
+            let rest = stream::once(async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Bytes::from("data: [DONE]\n\n")
+            });
+            Response::builder().header("content-type", "text/event-stream")
+                .body(streamed(first.chain(rest))).unwrap()
+        }
+        other => panic!("fake provider: unexpected model {other:?}"),
+    }
+}
+
+async fn fake_provider(seen: Arc<Mutex<Vec<Seen>>>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let seen = seen.clone();
+            let service = service_fn(move |req| {
+                let seen = seen.clone();
+                async move { Ok::<_, Infallible>(respond(seen, req).await) }
+            });
+            tokio::spawn(hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service));
         }
     });
-    let server = Server::bind(&"127.0.0.1:0".parse().unwrap()).serve(make_svc);
-    let addr = server.local_addr();
-    tokio::spawn(server);
     addr
 }
 
@@ -355,7 +374,7 @@ async fn missing_key_file_stops_startup_without_ready_file() {
 async fn stale_ready_file_is_replaced_and_removed_on_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("provider.key"), KEY).unwrap();
-    // Left behind by a proxy that was killed; must not be mistaken for readiness.
+    // Left behind by a proxy that was killed -  this should not be mistaken for readiness.
     std::fs::write(dir.path().join("ready"), "127.0.0.1:9\n").unwrap();
     let cfg = Config::parse(&config_text(dir.path(), "http://127.0.0.1:1/v1")).unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
@@ -383,7 +402,7 @@ async fn restarting_on_the_same_trace_appends() {
     let (proxy, seen) = start().await;
     let dir = proxy.dir.path().to_owned();
     let (_, kept) = proxy.stop().await;
-    // Second run against the same directory, as a resumed session would do.
+    // Second run against the same directory as a resumed session would do.
     let cfg = Config::parse(&config_text(&dir, "http://127.0.0.1:1/v1")).unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(server::run(cfg, async move { let _ = stopped.await; "test" }));

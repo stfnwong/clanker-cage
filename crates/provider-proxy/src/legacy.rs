@@ -3,8 +3,14 @@
 //! the binary is started without --config. Delete this module with the services.
 
 use anyhow::Result;
+use bytes::Bytes;
+use futures_util::TryStreamExt;
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full, StreamBody};
+use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
-use hyper::{Body, Method, Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
 use std::env;
 use std::path::PathBuf;
@@ -16,6 +22,12 @@ const BASE_URL: &str = "https://api.deepseek.com/v1/chat/completions";
 const DEFAULT_PORT: u16 = 11434;
 const DEFAULT_SOCKET: &str = "~/.cache/clanker/provider.sock";
 
+type Body = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
+
+fn text(s: impl Into<String>) -> Body {
+    Full::new(Bytes::from(s.into())).map_err(|never| match never {}).boxed_unsync()
+}
+
 
 fn expand_tilde(path: &str) -> PathBuf {
     if let Some(stripped) = path.strip_prefix("~/") {
@@ -26,27 +38,27 @@ fn expand_tilde(path: &str) -> PathBuf {
     }
 }
 
-async fn handle_request(req: Request<Body>) -> Result<Response<Body>, Infallible> {
+async fn handle_request(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
     // Health check
     if req.method() == Method::GET && req.uri().path() == "/health" {
-        return Ok(Response::new(Body::from("ok")));
+        return Ok(Response::new(text("ok")));
     }
 
     // Only accept POST
     if req.method() != Method::POST {
         return Ok(Response::builder()
             .status(StatusCode::METHOD_NOT_ALLOWED)
-            .body(Body::from("Only POST allowed"))
+            .body(text("Only POST allowed"))
             .unwrap());
     }
 
     // Read the full request body
-    let body_bytes = match hyper::body::to_bytes(req.into_body()).await {
-        Ok(b) => b,
+    let body_bytes = match req.into_body().collect().await {
+        Ok(b) => b.to_bytes(),
         Err(e) => {
             return Ok(Response::builder()
                 .status(StatusCode::BAD_REQUEST)
-                .body(Body::from(format!("Failed to read body: {}", e)))
+                .body(text(format!("Failed to read body: {}", e)))
                 .unwrap());
         }
     };
@@ -57,7 +69,7 @@ async fn handle_request(req: Request<Body>) -> Result<Response<Body>, Infallible
         Err(e) => {
             return Ok(Response::builder()
                 .status(StatusCode::BAD_REQUEST)
-                .body(Body::from(format!("Invalid JSON: {}", e)))
+                .body(text(format!("Invalid JSON: {}", e)))
                 .unwrap());
         }
     };
@@ -80,7 +92,7 @@ async fn handle_request(req: Request<Body>) -> Result<Response<Body>, Infallible
         Err(_) => {
             return Ok(Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Body::from("DEEPSEEK_API_KEY not set"))
+                .body(text("DEEPSEEK_API_KEY not set"))
                 .unwrap());
         }
     };
@@ -99,7 +111,7 @@ async fn handle_request(req: Request<Body>) -> Result<Response<Body>, Infallible
         Err(e) => {
             return Ok(Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
-                .body(Body::from(format!("Upstream error: {}", e)))
+                .body(text(format!("Upstream error: {}", e)))
                 .unwrap());
         }
     };
@@ -110,7 +122,10 @@ async fn handle_request(req: Request<Body>) -> Result<Response<Body>, Infallible
     // Build the response to the agent-loop. We stream the upstream body.
     let mut response = Response::builder()
         .status(status)
-        .body(Body::wrap_stream(upstream_resp.bytes_stream()))
+        .body(
+            StreamBody::new(upstream_resp.bytes_stream().map_ok(Frame::data).map_err(Into::into))
+                .boxed_unsync(),
+        )
         .unwrap();
 
     // Copy relevant headers (content-type, etc.)
@@ -133,8 +148,8 @@ async fn run_tcp(port: u16) -> Result<()> {
         let (stream, _) = listener.accept().await?;
         tokio::spawn(async move {
             let service = service_fn(handle_request);
-            let http = hyper::server::conn::Http::new();
-            if let Err(e) = http.serve_connection(stream, service).await {
+            let http = hyper::server::conn::http1::Builder::new();
+            if let Err(e) = http.serve_connection(TokioIo::new(stream), service).await {
                 eprintln!("Connection error: {}", e);
             }
         });
@@ -167,9 +182,9 @@ async fn run_unix(socket_path: PathBuf) -> Result<()> {
         tokio::spawn(async move {
 
             let service = service_fn(handle_request);
-            let http = hyper::server::conn::Http::new();
+            let http = hyper::server::conn::http1::Builder::new();
             if let Err(e) = http
-                .serve_connection(stream, service)
+                .serve_connection(TokioIo::new(stream), service)
                 .await
             {
                 eprintln!("Connection error: {}", e);
